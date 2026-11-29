@@ -15,6 +15,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ### Changed
 
+- 默认生成的二进制文件名改为 `hpe-storage-smis-exporter`（与仓库目录一致），Go module 路径同步更新；README、systemd unit 与部署脚本已适配，旧名进程仍可被清理。
 - YAML 配置示例与文档中的地址、账号、序列号全部替换为占位值；文档不再包含生产主机名与真实凭据。
 
 ### Fixed

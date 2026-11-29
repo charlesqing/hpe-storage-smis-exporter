@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/hpe-exporter/bin/hpe-storage-exporter --config /opt/hpe-exporter/conf/%i.yaml
+ExecStart=/opt/hpe-exporter/bin/hpe-storage-smis-exporter --config /opt/hpe-exporter/conf/%i.yaml
 Restart=on-failure
 RestartSec=10
 # 轻量加固：exporter 只需网络与读配置

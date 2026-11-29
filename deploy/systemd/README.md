@@ -1,6 +1,6 @@
 # systemd 托管部署
 
-将 10 个手动拉起的 `hpe-storage-exporter` 进程（nohup，PPID=1，崩溃不自愈）迁移为 systemd 托管实例。采用**模板 unit**（`hpe-exporter@.service`）——一个文件派生 10 个实例，等价于 10 个独立 unit 文件。
+将 10 个手动拉起的 `hpe-storage-smis-exporter` 进程（nohup，PPID=1，崩溃不自愈）迁移为 systemd 托管实例。采用**模板 unit**（`hpe-exporter@.service`）——一个文件派生 10 个实例，等价于 10 个独立 unit 文件。
 
 ## 文件
 
@@ -29,7 +29,7 @@
 
 | 需要的东西 | 来源 | 说明 |
 |---|---|---|
-| 新编译的二进制 | 仓库根目录 `hpe-storage-exporter`（`GOOS=linux GOARCH=amd64 go build -ldflags="-s -w"`） | 上传前后用 `sha256sum` 比对，确保传输完整 |
+| 新编译的二进制 | 仓库根目录 `hpe-storage-smis-exporter`（`GOOS=linux GOARCH=amd64 go build -ldflags="-s -w"`） | 上传前后用 `sha256sum` 比对，确保传输完整 |
 | `deploy/systemd/` 目录 | 本仓库 | 含 unit 模板 + 部署脚本 |
 | 旧配置文件（10 个 yaml） | 服务器旧目录 | 一般无需上传，服务器上已有（见下一步定位） |
 
@@ -38,7 +38,7 @@
 旧 nohup 进程的配置在各自启动时的工作目录，任选一个运行中进程的 PID 查询：
 
 ```bash
-ps -ef | grep hpe-storage-exporter        # 拿到任意一个 PID
+ps -ef | grep hpe-storage-smis-exporter        # 拿到任意一个 PID
 ls -l /proc/<PID>/cwd                     # 输出即旧配置目录，如 /opt/hpe-3par-exporter
 ls /opt/hpe-3par-exporter/                # 确认里面有 10 个 <阵列名>.yaml
 ```
@@ -49,20 +49,20 @@ ls /opt/hpe-3par-exporter/                # 确认里面有 10 个 <阵列名>.y
 
 ```bash
 # 二进制（scp 会丢失执行位，服务器上需 chmod +x，见第 4 步）
-scp <repo>/hpe-storage-exporter root@exporter-host:/tmp/hpe-new-binary/
+scp <repo>/hpe-storage-smis-exporter root@exporter-host:/tmp/hpe-new-binary/
 
 # 部署脚本目录
 scp -r <repo>/deploy/systemd root@exporter-host:/tmp/hpe-deploy/
 ```
 
-> 陷阱记录：scp 目标路径不存在时会自动建成**目录**。上传后用 `ls -l /tmp/hpe-new-binary/` 确认里面是 `hpe-storage-exporter` 文件本身，第 4 步要传**文件完整路径**而不是目录。
+> 陷阱记录：scp 目标路径不存在时会自动建成**目录**。上传后用 `ls -l /tmp/hpe-new-binary/` 确认里面是 `hpe-storage-smis-exporter` 文件本身，第 4 步要传**文件完整路径**而不是目录。
 
 ### 第 3 步：服务器上执行部署
 
 ```bash
 cd /tmp/hpe-deploy/systemd
 chmod +x deploy.sh
-./deploy.sh /opt/hpe-3par-exporter /tmp/hpe-new-binary/hpe-storage-exporter
+./deploy.sh /opt/hpe-3par-exporter /tmp/hpe-new-binary/hpe-storage-smis-exporter
 #           └─ 参数1：旧配置所在目录          └─ 参数2：新二进制的完整文件路径
 ```
 
@@ -71,7 +71,7 @@ chmod +x deploy.sh
 脚本按顺序执行 4 个动作，全部幂等（重复执行安全）：
 
 1. **装文件**：二进制 → `/opt/hpe-exporter/bin/`（0755）；10 个 yaml → `/opt/hpe-exporter/conf/`（0600，内含 SMI-S 凭据）；unit → `/etc/systemd/system/`
-2. **停旧进程**：`pkill` 匹配 `hpe-storage-exporter --config` 的 nohup 进程（此时 metrics 约 10 秒空窗）
+2. **停旧进程**：`pkill` 用正则 `hpe-storage(-smis)?-exporter --config` 同时匹配旧名与新名的 nohup 进程（此时 metrics 约 10 秒空窗）
 3. **起新实例**：`daemon-reload` + 逐个 `enable --now hpe-exporter@<阵列名>`
 4. **逐实例验证**：`systemctl is-active` + `curl :<端口>/metrics` 必须包含 `hpe_up`
 
@@ -185,5 +185,5 @@ systemctl is-enabled hpe-exporter@array-03    # 查看单个是否启用
 
 - **Prometheus / Zabbix 无需任何改动**：端口、指标语义完全不变，只是进程从 nohup 变 systemd。
 - 配置文件含明文 SMI-S 密码：脚本已设 600；**不要把 yaml-bak.tar 留在个人电脑**。
-- 替换二进制：覆盖 `/opt/hpe-exporter/bin/hpe-storage-exporter` 后 `systemctl restart 'hpe-exporter@*'`。
+- 替换二进制：覆盖 `/opt/hpe-exporter/bin/hpe-storage-smis-exporter` 后 `systemctl restart 'hpe-exporter@*'`。
 - 部署/重启间隙约 10 秒 metrics 空窗，Prometheus `up=0` 与 Zabbix nodata 告警单次可忽略。

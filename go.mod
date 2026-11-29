@@ -1,4 +1,4 @@
-module hpe-storage-exporter
+module hpe-storage-smis-exporter
 
 go 1.26.1
 

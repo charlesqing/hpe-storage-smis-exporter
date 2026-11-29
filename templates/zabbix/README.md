@@ -30,7 +30,7 @@ HTTP_AGENT 主项（/metrics 全量抓取，5 分钟）
 
 ## 接入步骤
 
-1. **部署 exporter**：在能访问阵列 SMI-S 端口（HTTPS :5989）的主机上运行 `hpe-storage-exporter`，一台阵列一个进程（默认 HTTP 端口 9101）。
+1. **部署 exporter**：在能访问阵列 SMI-S 端口（HTTPS :5989）的主机上运行 `hpe-storage-smis-exporter`，一台阵列一个进程（默认 HTTP 端口 9101）。
 2. **导入模板**：Zabbix Web → *Data collection → Templates → Import*，选择 `zbx_hpe_storage_template.yaml`（Zabbix ≥ 7.0）。
 3. **创建主机**：一台阵列一个 Zabbix 主机。接口类型任意（无 Zabbix agent 也可），可留空接口——模板只走 HTTP 采集。
 4. **链接模板**，按需配置宏：

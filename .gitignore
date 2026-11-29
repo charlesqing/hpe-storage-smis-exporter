@@ -1,4 +1,5 @@
 # Build output
+/hpe-storage-smis-exporter
 /hpe-storage-exporter
 *.exe
 *.test

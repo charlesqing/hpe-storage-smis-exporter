@@ -44,16 +44,16 @@
 
 ```bash
 # Linux amd64
-GOOS=linux GOARCH=amd64 go build -o hpe-storage-exporter .
+GOOS=linux GOARCH=amd64 go build -o hpe-storage-smis-exporter .
 
 # 精简版（去除调试信息，体积约 8MB）
-GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o hpe-storage-exporter .
+GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o hpe-storage-smis-exporter .
 ```
 
 ### 2. 运行
 
 ```bash
-./hpe-storage-exporter \
+./hpe-storage-smis-exporter \
   --hp_ip 192.0.2.10 \
   --hp_user smis_ro \
   --hp_password CHANGE_ME
@@ -115,7 +115,7 @@ hp_password: CHANGE_ME  # 请勿提交真实凭据
 启动方式：
 
 ```bash
-./hpe-storage-exporter --config config.yaml
+./hpe-storage-smis-exporter --config config.yaml
 ```
 
 > **优先级**：命令行参数 > YAML 配置文件 > 程序默认值。即命令行指定的值会覆盖 YAML 中的同名配置。
@@ -258,7 +258,7 @@ hpe_Battery_info{element_name="Battery",serial="BATTERY-SERIAL-01",tag="BATTERY-
 
 ```bash
 # 每台阵列一个 YAML 配置（含 port），例如：
-./hpe-storage-exporter --config /opt/hpe-exporter/conf/array_a.yaml
+./hpe-storage-smis-exporter --config /opt/hpe-exporter/conf/array_a.yaml
 ```
 
 **生产环境必须用 systemd 模板 unit 托管**（勿用 `&`/nohup 裸跑）：崩溃 10 秒自动重启、开机自启、单/批量启停。部署与运维命令见 [`deploy/systemd/README.md`](deploy/systemd/README.md)——生产现网 10 台阵列（端口 9101-9110，实例名=配置文件名）即以此方式部署：
