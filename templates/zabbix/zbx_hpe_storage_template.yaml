@@ -1,0 +1,1881 @@
+zabbix_export:
+  version: '7.0'
+  templates:
+  - uuid: ddb0f54217404fd086bf402ec8aba196
+    template: Template Storage Device HPE 3PAR SMI-S Exporter
+    name: Template Storage Device HPE 3PAR SMI-S Exporter
+    description: 'HPE 3PAR / Primera / Alletra 9000 硬件健康监控模板，对接 hpe-storage-smis-exporter（SMI-S/WBEM 协议，端口 9101）。
+
+      接入步骤：
+
+      1. 在 Zabbix 创建主机（agent 接口可留空，接口类型任意）
+
+      2. 链接本模板，配置宏：{$EXPORTER_HOST}=exporter 所在主机 IP，{$EXPORTER_PORT}=exporter 端口（默认 9101）
+
+      3. 一个主机对应一个 exporter 进程 = 一台阵列
+
+      注意：oper=10(Stopped, 如 NetworkPort 板载网口) 与 oper=13(Power Save, 如 SASPort/FCPort) 为良性状态，触发器类无关地限定 3-7 区间已排除；ComputerSystem/StorageSystem/DiskDrive/PCICard/PhysicalMemory 仅 _oper 无 _health，依赖 oper 触发器。'
+    groups:
+    - name: Templates/Storage devices
+    macros:
+    - macro: '{$EXPORTER_HOST}'
+      value: 127.0.0.1
+      description: hpe-storage-smis-exporter 所在主机 IP
+    - macro: '{$EXPORTER_PORT}'
+      value: '9101'
+      description: hpe-storage-smis-exporter HTTP 端口
+    - macro: '{$POOL_USAGE_THRESHOLD}'
+      value: '80'
+      description: 存储池使用率告警阈值 (%)
+    valuemaps:
+    - uuid: 892779f5d8ed4c0a872473bc3f482d58
+      name: HPE CIM HealthState
+      mappings:
+      - value: '0'
+        newvalue: Unknown 未知
+      - value: '5'
+        newvalue: OK 正常
+      - value: '10'
+        newvalue: Degraded/Warning 降级
+      - value: '15'
+        newvalue: Minor Failure 轻微故障
+      - value: '20'
+        newvalue: Major Failure 严重故障
+      - value: '25'
+        newvalue: Critical Failure 关键故障
+      - value: '30'
+        newvalue: Non-Recoverable 不可恢复
+    - uuid: d163a7875718438e8552e7beaf0be0ee
+      name: HPE CIM OperationalStatus
+      mappings:
+      - value: '0'
+        newvalue: Unknown 未知
+      - value: '1'
+        newvalue: Other 其他
+      - value: '2'
+        newvalue: OK 正常
+      - value: '3'
+        newvalue: Degraded 降级
+      - value: '4'
+        newvalue: Stressed 受压
+      - value: '5'
+        newvalue: Predictive Failure 预测故障
+      - value: '6'
+        newvalue: Error 错误
+      - value: '7'
+        newvalue: Non-Recoverable Error 不可恢复
+      - value: '10'
+        newvalue: Stopped 停止(良性)
+      - value: '13'
+        newvalue: OK, Power Save 正常省电(良性)
+    - uuid: 490ac385b8d74a698ecf83cd5e04601a
+      name: HPE Connection State
+      mappings:
+      - value: '1'
+        newvalue: UP 正常
+      - value: '0'
+        newvalue: DOWN 断连
+    items:
+    - uuid: 602d7f2512524ddb8886cea4e86ef42a
+      name: HPE SMI-S Metrics Raw
+      type: HTTP_AGENT
+      key: hpe.metrics
+      delay: 5m
+      history: 1d
+      trends: '0'
+      value_type: TEXT
+      timeout: 60s
+      url: http://{$EXPORTER_HOST}:{$EXPORTER_PORT}/metrics
+      description: 全量抓取 exporter 的 /metrics 输出。一个 Zabbix host 对应一个 exporter 进程（即一台阵列）。采集不到数据时由 nodata 触发器告警。
+      triggers:
+      - uuid: 2a4c7a36e6fa4bf08d7dc0007d1a14d7
+        expression: nodata(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.metrics,30m)=1
+        name: exporter 指标采集不到数据，请检查 exporter 进程与网络！
+        priority: HIGH
+        manual_close: 'YES'
+        description: 30 分钟内 /metrics 无任何数据。
+    - uuid: 0dcda7c0daff44b88b4eb8644b0e0c0e
+      name: Exporter 与存储阵列连接状态
+      type: DEPENDENT
+      key: hpe.up
+      delay: '0'
+      trends: '0'
+      value_type: FLOAT
+      valuemap:
+        name: HPE Connection State
+      preprocessing:
+      - type: PROMETHEUS_PATTERN
+        parameters:
+        - hpe_up
+        - value
+        - ''
+      master_item:
+        key: hpe.metrics
+      description: 'hpe_up: 1=连接正常, 0=断连。单 exporter 进程只服务一台阵列。'
+      triggers:
+      - uuid: e3e1e14b09a9438f8b220b2248d0e048
+        expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.up)=0
+        name: 与存储阵列的连接中断
+        priority: DISASTER
+        manual_close: 'YES'
+        description: exporter 与阵列 SMI-S 的连接断开（hpe_up=0）。
+    discovery_rules:
+    - uuid: 26a9feaef4cc4644831485e5527cc1f3
+      name: 电池 发现 (Battery)
+      type: DEPENDENT
+      key: hpe.battery.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_Battery_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: ee17c8228c004cd6831b237de0fcfc35
+        name: '[{#TAG}] 电池: 健康状态'
+        type: DEPENDENT
+        key: hpe.battery.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_Battery_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: battery
+        trigger_prototypes:
+        - uuid: 70a97879d92844398b4c8d3529f7ac07
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.battery.health[{#TAG}])<>5
+          name: '[{#TAG}] 电池: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: 9ab74e39d84141188c95dbc536664bf3
+        name: '[{#TAG}] 电池: 运行状态'
+        type: DEPENDENT
+        key: hpe.battery.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_Battery_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: battery
+        trigger_prototypes:
+        - uuid: 7bc2b816ee554de189371ec0838adda0
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.battery.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.battery.oper[{#TAG}])<=7
+          name: '[{#TAG}] 电池: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 4811535ed230437b8cc4938b4d623dfe
+        name: '[{#TAG}] 电池: 显示名称'
+        type: DEPENDENT
+        key: hpe.battery.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_Battery_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: battery
+      - uuid: bdfc53d8008a4268821e5988d77ed8b8
+        name: '[{#TAG}] 电池: 序列号'
+        type: DEPENDENT
+        key: hpe.battery.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_Battery_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: battery
+      - uuid: e60d8c7c27604e4e8b416e9c92d5f4c8
+        name: '[{#TAG}] 电池: 剩余容量'
+        type: DEPENDENT
+        key: hpe.battery.capacity[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        units: ''
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_Battery_capacity{tag="{#TAG}"}
+          - value
+          - ''
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: battery
+      - uuid: 4f0ab265ce5e4ae481787c6fdeaeef9a
+        name: '[{#TAG}] 电池: 电压'
+        type: DEPENDENT
+        key: hpe.battery.voltage[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        units: V
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_Battery_voltage{tag="{#TAG}"}
+          - value
+          - ''
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: battery
+      description: 从 hpe_Battery_info 指标发现所有 电池 实例。
+    - uuid: 1119c3dcf8b04fb280da2d8d9fb1c4e1
+      name: 笼位电源 发现 (CagePowerSupply)
+      type: DEPENDENT
+      key: hpe.cagepowersupply.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_CagePowerSupply_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 937212bfd10845048f874051518217d1
+        name: '[{#TAG}] 笼位电源: 健康状态'
+        type: DEPENDENT
+        key: hpe.cagepowersupply.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_CagePowerSupply_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: cagepowersupply
+        trigger_prototypes:
+        - uuid: 05e7bd66803c46a18136f4491387d2d5
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.cagepowersupply.health[{#TAG}])<>5
+          name: '[{#TAG}] 笼位电源: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: 5aca81bb21a0452584d8e59de357f95f
+        name: '[{#TAG}] 笼位电源: 运行状态'
+        type: DEPENDENT
+        key: hpe.cagepowersupply.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_CagePowerSupply_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: cagepowersupply
+        trigger_prototypes:
+        - uuid: de22e11278574a3887077c8d456feb93
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.cagepowersupply.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.cagepowersupply.oper[{#TAG}])<=7
+          name: '[{#TAG}] 笼位电源: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 5b880ee77e5f40db8ad691d7ba55aeaa
+        name: '[{#TAG}] 笼位电源: 显示名称'
+        type: DEPENDENT
+        key: hpe.cagepowersupply.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_CagePowerSupply_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: cagepowersupply
+      - uuid: 14ed9df62967494d84c38496f1d63086
+        name: '[{#TAG}] 笼位电源: 序列号'
+        type: DEPENDENT
+        key: hpe.cagepowersupply.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_CagePowerSupply_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: cagepowersupply
+      description: 从 hpe_CagePowerSupply_info 指标发现所有 笼位电源 实例。
+    - uuid: 16416fdf0ad041a48208b942cc8ad51a
+      name: 存储阵列 发现 (ComputerSystem)
+      type: DEPENDENT
+      key: hpe.computersystem.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_ComputerSystem_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: fe0de65636a8429f82559764256f3b29
+        name: '[{#TAG}] 存储阵列: 运行状态'
+        type: DEPENDENT
+        key: hpe.computersystem.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_ComputerSystem_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: computersystem
+        trigger_prototypes:
+        - uuid: 9d978656407841dd8a5bf889f3d8c8bd
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.computersystem.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.computersystem.oper[{#TAG}])<=7
+          name: '[{#TAG}] 存储阵列: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 51446beb2c7a4ad283c4ee0cf4f7ddb9
+        name: '[{#TAG}] 存储阵列: 显示名称'
+        type: DEPENDENT
+        key: hpe.computersystem.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_ComputerSystem_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: computersystem
+      - uuid: 5ac920f3adf641e988797a62f22d87e7
+        name: '[{#TAG}] 存储阵列: 序列号'
+        type: DEPENDENT
+        key: hpe.computersystem.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_ComputerSystem_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: computersystem
+      description: 从 hpe_ComputerSystem_info 指标发现所有 存储阵列 实例。
+    - uuid: 9f2a5149234a40de8d25cd70cc141468
+      name: 内部磁盘(SSD/缓存) 发现 (DiskDrive)
+      type: DEPENDENT
+      key: hpe.diskdrive.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_DiskDrive_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: d844623743584a8b8eb8469c2797b7b5
+        name: '[{#TAG}] 内部磁盘(SSD/缓存): 运行状态'
+        type: DEPENDENT
+        key: hpe.diskdrive.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_DiskDrive_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: diskdrive
+        trigger_prototypes:
+        - uuid: 92d9f3bed93b48e380acdc740c491625
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.diskdrive.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.diskdrive.oper[{#TAG}])<=7
+          name: '[{#TAG}] 内部磁盘(SSD/缓存): 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 0e3da6746f2146148b9d4b82f5f77a46
+        name: '[{#TAG}] 内部磁盘(SSD/缓存): 显示名称'
+        type: DEPENDENT
+        key: hpe.diskdrive.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_DiskDrive_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: diskdrive
+      - uuid: 6b4551a79cda408980d1343953fae777
+        name: '[{#TAG}] 内部磁盘(SSD/缓存): 序列号'
+        type: DEPENDENT
+        key: hpe.diskdrive.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_DiskDrive_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: diskdrive
+      description: 从 hpe_DiskDrive_info 指标发现所有 内部磁盘(SSD/缓存) 实例。
+    - uuid: 3a1f142cf48d4efa8ded8c77caac9182
+      name: FC 端口 发现 (FCPort)
+      type: DEPENDENT
+      key: hpe.fcport.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_FCPort_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 36edae20205949f385180540e1548b8c
+        name: '[{#TAG}] FC 端口: 健康状态'
+        type: DEPENDENT
+        key: hpe.fcport.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_FCPort_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: fcport
+        trigger_prototypes:
+        - uuid: 3211e9cf823749ca8aebfb5636a7ed5f
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.fcport.health[{#TAG}])<>5
+          name: '[{#TAG}] FC 端口: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: 31655766bd6f43558fbe1814fdf0e50d
+        name: '[{#TAG}] FC 端口: 运行状态'
+        type: DEPENDENT
+        key: hpe.fcport.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_FCPort_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: fcport
+        trigger_prototypes:
+        - uuid: 9d6a075c2e0e421f8975147a0d6e9546
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.fcport.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.fcport.oper[{#TAG}])<=7
+          name: '[{#TAG}] FC 端口: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: dc4aa22213404af68d5cb1b19d6b5a4c
+        name: '[{#TAG}] FC 端口: 显示名称'
+        type: DEPENDENT
+        key: hpe.fcport.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_FCPort_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: fcport
+      - uuid: 6a727cb0cfaf4c31895bbe7735b5605f
+        name: '[{#TAG}] FC 端口: 序列号'
+        type: DEPENDENT
+        key: hpe.fcport.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_FCPort_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: fcport
+      description: 从 hpe_FCPort_info 指标发现所有 FC 端口 实例。
+    - uuid: 8ae18ab444c04baf801c7657b467e868
+      name: 风扇 发现 (Fan)
+      type: DEPENDENT
+      key: hpe.fan.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_Fan_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 5746917876574e9b808f41977210875c
+        name: '[{#TAG}] 风扇: 健康状态'
+        type: DEPENDENT
+        key: hpe.fan.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_Fan_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: fan
+        trigger_prototypes:
+        - uuid: 899c438fcd0a49d385bb9342c7ff6203
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.fan.health[{#TAG}])<>5
+          name: '[{#TAG}] 风扇: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: 7d4350d80be14aae8fdc0dde26ce8c8a
+        name: '[{#TAG}] 风扇: 运行状态'
+        type: DEPENDENT
+        key: hpe.fan.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_Fan_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: fan
+        trigger_prototypes:
+        - uuid: 31d49d6e7ce8470b8126474d1a57ab52
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.fan.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.fan.oper[{#TAG}])<=7
+          name: '[{#TAG}] 风扇: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 5e8b710693994e198668bce3231672b9
+        name: '[{#TAG}] 风扇: 显示名称'
+        type: DEPENDENT
+        key: hpe.fan.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_Fan_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: fan
+      - uuid: c19c960564a14d568ec3bc1f2ad6a72e
+        name: '[{#TAG}] 风扇: 序列号'
+        type: DEPENDENT
+        key: hpe.fan.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_Fan_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: fan
+      description: 从 hpe_Fan_info 指标发现所有 风扇 实例。
+    - uuid: 506364c47a3e41d5819333bb5546fb27
+      name: 以太网端口 发现 (NetworkPort)
+      type: DEPENDENT
+      key: hpe.networkport.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_NetworkPort_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 32438deabfc847898bcdbd52cc8fbca9
+        name: '[{#TAG}] 以太网端口: 健康状态'
+        type: DEPENDENT
+        key: hpe.networkport.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NetworkPort_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: networkport
+        trigger_prototypes:
+        - uuid: 535b5a70e32c46cc8f057b48fcd0ccbc
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.networkport.health[{#TAG}])<>5
+          name: '[{#TAG}] 以太网端口: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: 5a3857b1efa84dc584b09e23094259b4
+        name: '[{#TAG}] 以太网端口: 运行状态'
+        type: DEPENDENT
+        key: hpe.networkport.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NetworkPort_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: networkport
+        trigger_prototypes:
+        - uuid: db52d7f8b30f491586603a3074785020
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.networkport.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.networkport.oper[{#TAG}])<=7
+          name: '[{#TAG}] 以太网端口: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 86d963a952fa444e8460ebc8adb11c15
+        name: '[{#TAG}] 以太网端口: 显示名称'
+        type: DEPENDENT
+        key: hpe.networkport.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NetworkPort_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: networkport
+      - uuid: 8fbaa98365e145e78b11a52979c0fb5d
+        name: '[{#TAG}] 以太网端口: 序列号'
+        type: DEPENDENT
+        key: hpe.networkport.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NetworkPort_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: networkport
+      description: 从 hpe_NetworkPort_info 指标发现所有 以太网端口 实例。
+    - uuid: cf21c1c09413420987ba74550b4656c8
+      name: 节点电源 发现 (NodePowerSupply)
+      type: DEPENDENT
+      key: hpe.nodepowersupply.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_NodePowerSupply_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: a80c4d4531fd4a3e8c1f05887616bad1
+        name: '[{#TAG}] 节点电源: 健康状态'
+        type: DEPENDENT
+        key: hpe.nodepowersupply.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NodePowerSupply_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: nodepowersupply
+        trigger_prototypes:
+        - uuid: 8affae97186048c78a4bf5799fc9b6a2
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.nodepowersupply.health[{#TAG}])<>5
+          name: '[{#TAG}] 节点电源: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: 395add612fc24bea8a51cfe3b810fa06
+        name: '[{#TAG}] 节点电源: 运行状态'
+        type: DEPENDENT
+        key: hpe.nodepowersupply.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NodePowerSupply_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: nodepowersupply
+        trigger_prototypes:
+        - uuid: 435816d60fc6440186ed54ad508e84ed
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.nodepowersupply.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.nodepowersupply.oper[{#TAG}])<=7
+          name: '[{#TAG}] 节点电源: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: d325ccfef63543d386ed50f807057922
+        name: '[{#TAG}] 节点电源: 显示名称'
+        type: DEPENDENT
+        key: hpe.nodepowersupply.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NodePowerSupply_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: nodepowersupply
+      - uuid: 40043e102e9b403d896761fe6597b01b
+        name: '[{#TAG}] 节点电源: 序列号'
+        type: DEPENDENT
+        key: hpe.nodepowersupply.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NodePowerSupply_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: nodepowersupply
+      description: 从 hpe_NodePowerSupply_info 指标发现所有 节点电源 实例。
+    - uuid: ded418bfb09241938785cbebb9710a4d
+      name: 控制器节点 发现 (NodeSystem)
+      type: DEPENDENT
+      key: hpe.nodesystem.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_NodeSystem_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 2ef2606a157742e084bf26b80cecbd5c
+        name: '[{#TAG}] 控制器节点: 健康状态'
+        type: DEPENDENT
+        key: hpe.nodesystem.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NodeSystem_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: nodesystem
+        trigger_prototypes:
+        - uuid: 9ce97ca7b82747fa849dc8bcdd2791fa
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.nodesystem.health[{#TAG}])<>5
+          name: '[{#TAG}] 控制器节点: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: f3d3c80d70d848668e20de0bed4cdde1
+        name: '[{#TAG}] 控制器节点: 运行状态'
+        type: DEPENDENT
+        key: hpe.nodesystem.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NodeSystem_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: nodesystem
+        trigger_prototypes:
+        - uuid: 2698333456e9438383f15dc33c8821cc
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.nodesystem.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.nodesystem.oper[{#TAG}])<=7
+          name: '[{#TAG}] 控制器节点: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: da8cc0b7ba4c4b078e8142c509033a0b
+        name: '[{#TAG}] 控制器节点: 显示名称'
+        type: DEPENDENT
+        key: hpe.nodesystem.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NodeSystem_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: nodesystem
+      - uuid: 0724855121ce4ea6831c7095b4c66470
+        name: '[{#TAG}] 控制器节点: 序列号'
+        type: DEPENDENT
+        key: hpe.nodesystem.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_NodeSystem_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: nodesystem
+      description: 从 hpe_NodeSystem_info 指标发现所有 控制器节点 实例。
+    - uuid: b749aa04177046388ad5851ca5f19e13
+      name: PCI 卡 发现 (PCICard)
+      type: DEPENDENT
+      key: hpe.pcicard.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_PCICard_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 95124bc400c5443f8eb6e0d8842bb292
+        name: '[{#TAG}] PCI 卡: 运行状态'
+        type: DEPENDENT
+        key: hpe.pcicard.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PCICard_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: pcicard
+        trigger_prototypes:
+        - uuid: f354dcc19ea8476184260e484ad42dae
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.pcicard.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.pcicard.oper[{#TAG}])<=7
+          name: '[{#TAG}] PCI 卡: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 6ccb7fc45fd94e928fd916afe76346df
+        name: '[{#TAG}] PCI 卡: 显示名称'
+        type: DEPENDENT
+        key: hpe.pcicard.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PCICard_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: pcicard
+      - uuid: 3a8b8d9a08714c618debafd8d78db75d
+        name: '[{#TAG}] PCI 卡: 序列号'
+        type: DEPENDENT
+        key: hpe.pcicard.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PCICard_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: pcicard
+      description: 从 hpe_PCICard_info 指标发现所有 PCI 卡 实例。
+    - uuid: 27cba0b33681407786a9c727cd1abd0c
+      name: 物理硬盘 发现 (PhysicalDiskDrive)
+      type: DEPENDENT
+      key: hpe.physicaldiskdrive.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_PhysicalDiskDrive_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 7ec203d9b2e548c7884aba757248f878
+        name: '[{#TAG}] 物理硬盘: 健康状态'
+        type: DEPENDENT
+        key: hpe.physicaldiskdrive.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalDiskDrive_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicaldiskdrive
+        trigger_prototypes:
+        - uuid: 3ee3c90273174f5b8eb1df82b209b2ff
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.physicaldiskdrive.health[{#TAG}])<>5
+          name: '[{#TAG}] 物理硬盘: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: 293749c01cb9462c83dc6af155f5852e
+        name: '[{#TAG}] 物理硬盘: 运行状态'
+        type: DEPENDENT
+        key: hpe.physicaldiskdrive.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalDiskDrive_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicaldiskdrive
+        trigger_prototypes:
+        - uuid: b40de5c0f2fe41df842820df63b15258
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.physicaldiskdrive.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.physicaldiskdrive.oper[{#TAG}])<=7
+          name: '[{#TAG}] 物理硬盘: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 46f100999f52491188c4172ce4cfc96c
+        name: '[{#TAG}] 物理硬盘: 显示名称'
+        type: DEPENDENT
+        key: hpe.physicaldiskdrive.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalDiskDrive_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicaldiskdrive
+      - uuid: 03cdcdc6ee074fcf80746b3da346c9f9
+        name: '[{#TAG}] 物理硬盘: 序列号'
+        type: DEPENDENT
+        key: hpe.physicaldiskdrive.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalDiskDrive_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicaldiskdrive
+      description: 从 hpe_PhysicalDiskDrive_info 指标发现所有 物理硬盘 实例。
+    - uuid: d1d9c2afa72a4d5f84e32b640e3068cd
+      name: 内存 发现 (PhysicalMemory)
+      type: DEPENDENT
+      key: hpe.physicalmemory.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_PhysicalMemory_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 957b875b023541778161d76016a8fcf2
+        name: '[{#TAG}] 内存: 运行状态'
+        type: DEPENDENT
+        key: hpe.physicalmemory.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalMemory_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicalmemory
+        trigger_prototypes:
+        - uuid: 6b053f7fb53145ac8e2b2c62fb60e1a0
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.physicalmemory.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.physicalmemory.oper[{#TAG}])<=7
+          name: '[{#TAG}] 内存: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 4cbe0cffd11d40928cd8a997fda854bc
+        name: '[{#TAG}] 内存: 显示名称'
+        type: DEPENDENT
+        key: hpe.physicalmemory.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalMemory_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicalmemory
+      - uuid: 53e6bb15c2864d808d261962271852e3
+        name: '[{#TAG}] 内存: 序列号'
+        type: DEPENDENT
+        key: hpe.physicalmemory.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalMemory_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicalmemory
+      description: 从 hpe_PhysicalMemory_info 指标发现所有 内存 实例。
+    - uuid: f553e2de6eed428081f90c8711a35906
+      name: 硬盘笼/机箱 发现 (PhysicalPackage)
+      type: DEPENDENT
+      key: hpe.physicalpackage.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_PhysicalPackage_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 16fa27cb33d1447f86f2a1a433f2eb96
+        name: '[{#TAG}] 硬盘笼/机箱: 健康状态'
+        type: DEPENDENT
+        key: hpe.physicalpackage.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalPackage_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicalpackage
+        trigger_prototypes:
+        - uuid: c1f60871f3214b448086e957b8715ff9
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.physicalpackage.health[{#TAG}])<>5
+          name: '[{#TAG}] 硬盘笼/机箱: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: 704b105c6abf45338388f9611e582b63
+        name: '[{#TAG}] 硬盘笼/机箱: 运行状态'
+        type: DEPENDENT
+        key: hpe.physicalpackage.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalPackage_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicalpackage
+        trigger_prototypes:
+        - uuid: 789595eec07f4dab8b6687a4fd6ebe45
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.physicalpackage.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.physicalpackage.oper[{#TAG}])<=7
+          name: '[{#TAG}] 硬盘笼/机箱: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 17fb737732b74b0385d5dc768bed8cb7
+        name: '[{#TAG}] 硬盘笼/机箱: 显示名称'
+        type: DEPENDENT
+        key: hpe.physicalpackage.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalPackage_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicalpackage
+      - uuid: 892a64afaa124b7286f78f3c60ed21b0
+        name: '[{#TAG}] 硬盘笼/机箱: 序列号'
+        type: DEPENDENT
+        key: hpe.physicalpackage.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_PhysicalPackage_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: physicalpackage
+      description: 从 hpe_PhysicalPackage_info 指标发现所有 硬盘笼/机箱 实例。
+    - uuid: b1165d8417164b728f010b3eedfaa357
+      name: SAS 端口 发现 (SASPort)
+      type: DEPENDENT
+      key: hpe.sasport.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_SASPort_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 6fd03e05946f4daf8cb31dbdca50ecce
+        name: '[{#TAG}] SAS 端口: 健康状态'
+        type: DEPENDENT
+        key: hpe.sasport.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_SASPort_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: sasport
+        trigger_prototypes:
+        - uuid: a56e50a9a1f647958f90de758a30335a
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.sasport.health[{#TAG}])<>5
+          name: '[{#TAG}] SAS 端口: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: 1057c930289d4a818c008e26d63668c3
+        name: '[{#TAG}] SAS 端口: 运行状态'
+        type: DEPENDENT
+        key: hpe.sasport.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_SASPort_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: sasport
+        trigger_prototypes:
+        - uuid: 22b0099464204bf78e5f4ffc3480a2f9
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.sasport.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.sasport.oper[{#TAG}])<=7
+          name: '[{#TAG}] SAS 端口: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: AVERAGE
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: bc29b325d7004183853653c73d8071a6
+        name: '[{#TAG}] SAS 端口: 显示名称'
+        type: DEPENDENT
+        key: hpe.sasport.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_SASPort_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: sasport
+      - uuid: 3bcc6a14e73d41aa80d6d948613a0556
+        name: '[{#TAG}] SAS 端口: 序列号'
+        type: DEPENDENT
+        key: hpe.sasport.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_SASPort_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: sasport
+      description: 从 hpe_SASPort_info 指标发现所有 SAS 端口 实例。
+    - uuid: 61c4d4f5918840558096f2e721983e4c
+      name: 存储池/CPG 发现 (StoragePool)
+      type: DEPENDENT
+      key: hpe.storagepool.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_StoragePool_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: 7b5155a0a08e42138eae914621664937
+        name: '[{#TAG}] 存储池/CPG: 健康状态'
+        type: DEPENDENT
+        key: hpe.storagepool.health[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM HealthState
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StoragePool_health{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagepool
+        trigger_prototypes:
+        - uuid: 97199c32b9064a2a893dd613ed1efd9b
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.storagepool.health[{#TAG}])<>5
+          name: '[{#TAG}] 存储池/CPG: 健康状态异常 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM HealthState != 5 (OK)。值含义见值映射表。
+      - uuid: f6468964e2934f8e86b301746157952c
+        name: '[{#TAG}] 存储池/CPG: 运行状态'
+        type: DEPENDENT
+        key: hpe.storagepool.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StoragePool_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagepool
+        trigger_prototypes:
+        - uuid: 3c83520a869f445a8877b2e9e8bb2c2d
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.storagepool.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.storagepool.oper[{#TAG}])<=7
+          name: '[{#TAG}] 存储池/CPG: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 092367f0695a4ff18667e91d178d9f87
+        name: '[{#TAG}] 存储池/CPG: 显示名称'
+        type: DEPENDENT
+        key: hpe.storagepool.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StoragePool_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagepool
+      - uuid: 60c0bf64c1a94779858ad1ddb3f936a5
+        name: '[{#TAG}] 存储池/CPG: 序列号'
+        type: DEPENDENT
+        key: hpe.storagepool.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StoragePool_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagepool
+      - uuid: c22e9112fbd24f088af4591ab5b081ba
+        name: '[{#TAG}] 存储池: 总容量'
+        type: DEPENDENT
+        key: hpe.storagepool.total[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        units: B
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StoragePool_total_capacity_bytes{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagepool
+        trigger_prototypes:
+        - uuid: 486edd7ac335490c8704df367c6780c6
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.storagepool.total[{#TAG}])=0
+          name: '[{#TAG}] 存储池总容量为 0，provider 数据异常'
+          priority: INFO
+          manual_close: 'YES'
+          description: TotalManagedSpace=0 时容量/使用率不可用，需检查 SMI-S Provider。
+      - uuid: f35322ec55b74dde81782d593a7dad12
+        name: '[{#TAG}] 存储池: 剩余容量'
+        type: DEPENDENT
+        key: hpe.storagepool.free[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        units: B
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StoragePool_free_capacity_bytes{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagepool
+      - uuid: d929d43b3e7043998cc5d1a0405cbddb
+        name: '[{#TAG}] 存储池: 已分配容量'
+        type: DEPENDENT
+        key: hpe.storagepool.subscribed[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        units: B
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StoragePool_subscribed_capacity_bytes{tag="{#TAG}"}
+          - value
+          - ''
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagepool
+      - uuid: 753a5fbb5a1e4a628dce537ab55ee471
+        name: '[{#TAG}] 存储池: 使用率'
+        type: DEPENDENT
+        key: hpe.storagepool.usage[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        units: '%'
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StoragePool_usage_percent{tag="{#TAG}"}
+          - value
+          - ''
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagepool
+        trigger_prototypes:
+        - uuid: 5017d042944f400e870b8d8bb80a0c6e
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.storagepool.usage[{#TAG}])>{$POOL_USAGE_THRESHOLD}
+          name: '[{#TAG}] 存储池使用率超过 {$POOL_USAGE_THRESHOLD}%'
+          priority: WARNING
+          manual_close: 'YES'
+          description: 部分池 total=0 时该指标缺失，属 provider 数据异常。
+      - uuid: 879efd3f356f46b6869a0c1cea21cf5a
+        name: '[{#TAG}] 存储池: 超配比'
+        type: DEPENDENT
+        key: hpe.storagepool.ratio[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        units: :1
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StoragePool_overprv_ratio{tag="{#TAG}"}
+          - value
+          - ''
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagepool
+      description: 从 hpe_StoragePool_info 指标发现所有 存储池/CPG 实例。
+      graph_prototypes:
+      - uuid: 7f19607397724db98d5faaf723547825
+        name: '[{#TAG}] 存储池容量趋势'
+        graph_items:
+        - item:
+            host: Template Storage Device HPE 3PAR SMI-S Exporter
+            key: hpe.storagepool.total[{#TAG}]
+          drawtype: GRADIENT_LINE
+          color: 1A7C11
+          sortorder: '0'
+        - item:
+            host: Template Storage Device HPE 3PAR SMI-S Exporter
+            key: hpe.storagepool.free[{#TAG}]
+          drawtype: GRADIENT_LINE
+          color: 2774A4
+          sortorder: '1'
+    - uuid: 999552162a93466880433423411bef4c
+      name: 存储系统 发现 (StorageSystem)
+      type: DEPENDENT
+      key: hpe.storagesystem.discovery
+      delay: '0'
+      preprocessing:
+      - type: PROMETHEUS_TO_JSON
+        parameters:
+        - '{__name__="hpe_StorageSystem_info"}'
+      master_item:
+        key: hpe.metrics
+      lld_macro_paths:
+      - lld_macro: '{#TAG}'
+        path: $.labels["tag"]
+      - lld_macro: '{#NAME}'
+        path: $.labels["element_name"]
+      - lld_macro: '{#SERIAL}'
+        path: $.labels["serial"]
+      item_prototypes:
+      - uuid: fa297941a8254c42829987d2b8a67932
+        name: '[{#TAG}] 存储系统: 运行状态'
+        type: DEPENDENT
+        key: hpe.storagesystem.oper[{#TAG}]
+        delay: '0'
+        value_type: FLOAT
+        valuemap:
+          name: HPE CIM OperationalStatus
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StorageSystem_oper{tag="{#TAG}"}
+          - value
+          - ''
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagesystem
+        trigger_prototypes:
+        - uuid: 2dfbfca56060473b87041c1f4264132f
+          expression: last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.storagesystem.oper[{#TAG}])>=3 and last(/Template Storage Device HPE 3PAR SMI-S Exporter/hpe.storagesystem.oper[{#TAG}])<=7
+          name: '[{#TAG}] 存储系统: 运行状态故障 ({ITEM.LASTVALUE1})'
+          priority: HIGH
+          manual_close: 'YES'
+          description: CIM OperationalStatus 3-7 为故障值；10(Stopped)/13(Power Save) 为良性，不告警。
+      - uuid: 4fd360b6b9f1401e840c71125d58ae7b
+        name: '[{#TAG}] 存储系统: 显示名称'
+        type: DEPENDENT
+        key: hpe.storagesystem.element_name[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StorageSystem_info{tag="{#TAG}"}
+          - label
+          - element_name
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagesystem
+      - uuid: 2f80cfaf96fa44758cb510b967516714
+        name: '[{#TAG}] 存储系统: 序列号'
+        type: DEPENDENT
+        key: hpe.storagesystem.serial[{#TAG}]
+        delay: '0'
+        trends: '0'
+        value_type: TEXT
+        preprocessing:
+        - type: PROMETHEUS_PATTERN
+          parameters:
+          - hpe_StorageSystem_info{tag="{#TAG}"}
+          - label
+          - serial
+        master_item:
+          key: hpe.metrics
+        tags:
+        - tag: Application
+          value: storagesystem
+      description: 从 hpe_StorageSystem_info 指标发现所有 存储系统 实例。

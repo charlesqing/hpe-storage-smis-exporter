@@ -1,0 +1,25 @@
+# Build output
+/hpe-storage-exporter
+*.exe
+*.test
+*.out
+
+# Logs and local state
+*.log
+.DS_Store
+.vscode/
+.idea/
+.cursor/
+.mcp.json
+
+# Local secrets and credentials (never commit)
+.env
+.env.*
+!.env.example
+/config.yaml
+yaml-bak.tar*
+*.local.yaml
+
+# Agent / scratch files
+.workbuddy/
+tasks/
