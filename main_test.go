@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/magicleo21/GoWBEM/src/gowbem"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 func TestParseFloat(t *testing.T) {
@@ -266,5 +270,154 @@ func TestPoolCapacityComputation(t *testing.T) {
 	ratio := sub / total
 	if ratio < 1.99 || ratio > 2.01 {
 		t.Errorf("overprovision ratio = %v want ~2", ratio)
+	}
+}
+
+func TestBuildScrapeJobs(t *testing.T) {
+	orig := activeClasses
+	defer func() { activeClasses = orig }()
+	activeClasses = []classDef{
+		{Namespace: "root/tpd", Class: "TPD_Fan", Prefix: "Fan"},
+		{Namespace: "root/tpd", Class: "TPD_DynamicStoragePool", Prefix: "StoragePool"},
+		{Namespace: "root/tpd", Class: "TPD_Battery", Prefix: "Battery"},
+	}
+	jobs := buildScrapeJobs()
+	if len(jobs) != 3 {
+		t.Fatalf("got %d jobs want 3: %v", len(jobs), jobs)
+	}
+	if jobs[0].cd.Class != "TPD_Fan" || jobs[0].seq != 0 {
+		t.Errorf("job0 = %+v", jobs[0])
+	}
+	if jobs[1].cd.Class != "TPD_Battery" || jobs[1].seq != 1 {
+		t.Errorf("job1 = %+v", jobs[1])
+	}
+	if !jobs[2].isPool || jobs[2].seq != 2 {
+		t.Errorf("pool job = %+v", jobs[2])
+	}
+}
+
+func TestWaitResultsTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	results := make(chan enumResult)
+	start := time.Now()
+	got := waitResults(ctx, results, 2)
+	if len(got) != 2 {
+		t.Fatalf("len=%d want 2", len(got))
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("waitResults blocked for %v after context timeout", elapsed)
+	}
+}
+
+func TestWaitResultsCollectsOutOfOrder(t *testing.T) {
+	results := make(chan enumResult, 2)
+	results <- enumResult{seq: 1, insts: []gowbem.ValueNamedInstance{{}}}
+	close(results)
+	got := waitResults(context.Background(), results, 2)
+	if len(got[1].insts) != 1 || len(got[0].insts) != 0 {
+		t.Errorf("out-of-order results not placed by seq: %+v", got)
+	}
+}
+
+func TestWithinScrapeWindow(t *testing.T) {
+	if withinScrapeWindow(time.Time{}) {
+		t.Error("zero lastScrape must not be inside the rate-limit window")
+	}
+	if !withinScrapeWindow(time.Now()) {
+		t.Error("a scrape started just now must be inside the window")
+	}
+	if withinScrapeWindow(time.Now().Add(-minScrapeInterval - time.Second)) {
+		t.Error("an old scrape must be outside the window")
+	}
+}
+
+// TestCollectRateLimitReplaysCache verifies that a second scrape inside the
+// window emits cached metrics without touching the WBEM workers.
+func TestCollectRateLimitReplaysCache(t *testing.T) {
+	desc := prometheus.NewDesc("hpe_up", "up", []string{"target"}, nil)
+	cached := []prometheus.Metric{
+		prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, 1, "array-01"),
+	}
+	c := &HP3PARCollector{
+		lastScrape: time.Now(),
+		cache:      cached,
+		// workers left nil: any attempt at a real collection would panic.
+	}
+	ch := make(chan prometheus.Metric, len(cached))
+	c.Collect(ch)
+	close(ch)
+	got := 0
+	for range ch {
+		got++
+	}
+	if got != len(cached) {
+		t.Fatalf("replayed %d metrics, want %d", got, len(cached))
+	}
+}
+
+func TestAcquireScrapeDecisions(t *testing.T) {
+	t.Run("first scrape becomes leader", func(t *testing.T) {
+		c := &HP3PARCollector{}
+		f, replay, leader := c.acquireScrape()
+		if !leader || f == nil || replay != nil {
+			t.Fatalf("got leader=%v flight=%v replay=%v", leader, f, replay)
+		}
+		if c.lastScrape.IsZero() {
+			t.Error("leader must stamp lastScrape")
+		}
+	})
+
+	t.Run("recent cache is replayed", func(t *testing.T) {
+		c := &HP3PARCollector{
+			lastScrape: time.Now(),
+			cache:      []prometheus.Metric{prometheus.MustNewConstMetric(upDesc, prometheus.GaugeValue, 1, "array-01")},
+		}
+		f, replay, leader := c.acquireScrape()
+		if leader || f != nil || len(replay) != 1 {
+			t.Fatalf("got leader=%v flight=%v replay=%d", leader, f, len(replay))
+		}
+	})
+
+	t.Run("expired cache starts a new scrape", func(t *testing.T) {
+		c := &HP3PARCollector{
+			lastScrape: time.Now().Add(-minScrapeInterval - time.Second),
+			cache:      []prometheus.Metric{prometheus.MustNewConstMetric(upDesc, prometheus.GaugeValue, 1, "array-01")},
+		}
+		f, replay, leader := c.acquireScrape()
+		if !leader || f == nil || replay != nil {
+			t.Fatalf("got leader=%v flight=%v replay=%v", leader, f, replay)
+		}
+	})
+
+	t.Run("concurrent call joins flight", func(t *testing.T) {
+		c := &HP3PARCollector{}
+		first, _, leader := c.acquireScrape()
+		if !leader {
+			t.Fatal("first call must lead")
+		}
+		second, replay, leader := c.acquireScrape()
+		if leader || replay != nil || second != first {
+			t.Fatalf("second call should join first flight: leader=%v replay=%v same=%v", leader, replay, second == first)
+		}
+	})
+}
+
+func TestMetricsServerTimeouts(t *testing.T) {
+	srv := newMetricsServer(":9101", http.NewServeMux())
+	if srv.Addr != ":9101" {
+		t.Errorf("Addr = %q want :9101", srv.Addr)
+	}
+	if srv.ReadHeaderTimeout != httpReadHeaderTimeout || srv.ReadHeaderTimeout <= 0 {
+		t.Errorf("ReadHeaderTimeout = %v", srv.ReadHeaderTimeout)
+	}
+	if srv.ReadTimeout != httpReadTimeout || srv.ReadTimeout <= 0 {
+		t.Errorf("ReadTimeout = %v", srv.ReadTimeout)
+	}
+	if srv.WriteTimeout != httpWriteTimeout || srv.WriteTimeout <= scrapeTimeout {
+		t.Errorf("WriteTimeout = %v must exceed scrapeTimeout %v", srv.WriteTimeout, scrapeTimeout)
+	}
+	if srv.IdleTimeout != httpIdleTimeout || srv.IdleTimeout <= 0 {
+		t.Errorf("IdleTimeout = %v", srv.IdleTimeout)
 	}
 }

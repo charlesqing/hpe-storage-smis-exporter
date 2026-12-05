@@ -100,10 +100,78 @@ var activeClasses []classDef
 // may not exist in the configured namespace.
 var probeClass *classDef
 
+const (
+	scrapeTimeout = 30 * time.Second
+	scrapeWorkers = 4
+	// minScrapeInterval caps how often a real CIM collection may start.
+	// Requests inside the window replay the previous result instead of
+	// hammering the array. Normal Prometheus/Zabbix intervals (30s+) never
+	// hit this limit; it only protects against misconfigured fast scrapers.
+	minScrapeInterval = 5 * time.Second
+)
+
+const (
+	httpReadHeaderTimeout = 5 * time.Second
+	httpReadTimeout       = 10 * time.Second
+	httpWriteTimeout      = 60 * time.Second // must exceed scrapeTimeout
+	httpIdleTimeout       = 60 * time.Second
+)
+
+var hardwareProps = []string{"HealthState", "OperationalStatus", "DeviceID", "ElementName", "Tag", "SerialNumber", "RemainingCapacity", "Voltage"}
+var poolProps = []string{"ElementName", "HealthState", "OperationalStatus", "TotalManagedSpace", "RemainingManagedSpace", "SubscribedCapacity", "DeviceID", "SerialNumber"}
+
+// enumJob is one CIM enumeration. seq preserves the original activeClasses
+// order when results are assembled, which keeps tag dedup deterministic.
+type enumJob struct {
+	seq    int
+	cd     classDef
+	isPool bool
+}
+
+type enumResult struct {
+	seq    int
+	cd     classDef
+	insts  []gowbem.ValueNamedInstance
+	err    error
+	isPool bool
+}
+
+// scrapeFlight lets concurrent scrapes share one in-flight collection. Metric
+// values are immutable, so followers can replay the leader's result safely.
+type scrapeFlight struct {
+	done    chan struct{}
+	metrics []prometheus.Metric
+}
+
+// wbemWorker owns its connection: namespace switching on a WBEM connection is
+// not concurrency-safe, so each worker gets a separate one.
+type wbemWorker struct {
+	conn *gowbem.WBEMConnection
+}
+
 type HP3PARCollector struct {
-	mu        sync.Mutex
-	conn      *gowbem.WBEMConnection
-	descCache map[string]*prometheus.Desc
+	workers    []*wbemWorker
+	descCache  map[string]*prometheus.Desc
+	mu         sync.Mutex // guards flight, lastScrape and cache
+	flight     *scrapeFlight
+	lastScrape time.Time
+	cache      []prometheus.Metric
+}
+
+func newHP3PARCollector() *HP3PARCollector {
+	c := &HP3PARCollector{
+		descCache: make(map[string]*prometheus.Desc),
+		workers:   make([]*wbemWorker, scrapeWorkers),
+	}
+	c.buildDescs()
+	for i := range c.workers {
+		conn, err := newConn(*hpIP, *hpPort, *hpUser, *hpPassword, *hpNS)
+		if err != nil {
+			log.Fatalf("worker connection: %v", err)
+		}
+		c.workers[i] = &wbemWorker{conn: conn}
+	}
+	return c
 }
 
 func getProperty(inst *gowbem.ValueNamedInstance, name string) string {
@@ -273,31 +341,21 @@ func pickOperationalStatus(values []string) (float64, bool) {
 
 var upDesc = prometheus.NewDesc("hpe_up", "Exporter connection status to storage array (1=up, 0=down)", []string{"target"}, nil)
 
-func (c *HP3PARCollector) Describe(ch chan<- *prometheus.Desc) {
-	c.descCache = make(map[string]*prometheus.Desc)
-	described := make(map[string]bool)
-
+// buildDescs materializes descriptors once at construction time. Collect only
+// reads the map, so concurrent scrapes cannot race on it.
+func (c *HP3PARCollector) buildDescs() {
 	for _, cd := range activeClasses {
 		healthKey := fmt.Sprintf("hpe_%s_health", cd.Prefix)
-		if !described[healthKey] {
-			desc := prometheus.NewDesc(healthKey, "Health State of "+cd.Prefix, []string{"tag"}, nil)
-			c.descCache[healthKey] = desc
-			ch <- desc
-			described[healthKey] = true
+		if c.descCache[healthKey] == nil {
+			c.descCache[healthKey] = prometheus.NewDesc(healthKey, "Health State of "+cd.Prefix, []string{"tag"}, nil)
 		}
 		operKey := fmt.Sprintf("hpe_%s_oper", cd.Prefix)
-		if !described[operKey] {
-			desc := prometheus.NewDesc(operKey, "Operational Status of "+cd.Prefix, []string{"tag"}, nil)
-			c.descCache[operKey] = desc
-			ch <- desc
-			described[operKey] = true
+		if c.descCache[operKey] == nil {
+			c.descCache[operKey] = prometheus.NewDesc(operKey, "Operational Status of "+cd.Prefix, []string{"tag"}, nil)
 		}
 		infoKey := fmt.Sprintf("hpe_%s_info", cd.Prefix)
-		if !described[infoKey] {
-			desc := prometheus.NewDesc(infoKey, "Metadata for "+cd.Prefix, []string{"tag", "element_name", "serial"}, nil)
-			c.descCache[infoKey] = desc
-			ch <- desc
-			described[infoKey] = true
+		if c.descCache[infoKey] == nil {
+			c.descCache[infoKey] = prometheus.NewDesc(infoKey, "Metadata for "+cd.Prefix, []string{"tag", "element_name", "serial"}, nil)
 		}
 	}
 
@@ -311,231 +369,357 @@ func (c *HP3PARCollector) Describe(ch chan<- *prometheus.Desc) {
 		"hpe_Battery_voltage":                       "Battery Voltage",
 	}
 	for name, help := range poolDescs {
-		desc := prometheus.NewDesc(name, help, []string{"tag"}, nil)
-		c.descCache[name] = desc
-		ch <- desc
+		c.descCache[name] = prometheus.NewDesc(name, help, []string{"tag"}, nil)
 	}
-
-	// hpe_StoragePool_health/_oper/_info are generated from activeClasses if
-	// StoragePool is present, but we need them cached for collectPoolMetrics;
-	// add them if not already present.
 	for _, suffix := range []string{"health", "oper"} {
 		key := fmt.Sprintf("hpe_StoragePool_%s", suffix)
 		if c.descCache[key] == nil {
-			desc := prometheus.NewDesc(key, "Storage Pool "+suffix, []string{"tag"}, nil)
-			c.descCache[key] = desc
-			ch <- desc
+			c.descCache[key] = prometheus.NewDesc(key, "Storage Pool "+suffix, []string{"tag"}, nil)
 		}
 	}
 	if c.descCache["hpe_StoragePool_info"] == nil {
-		desc := prometheus.NewDesc("hpe_StoragePool_info", "Storage Pool Metadata", []string{"tag", "element_name", "serial"}, nil)
-		c.descCache["hpe_StoragePool_info"] = desc
-		ch <- desc
+		c.descCache["hpe_StoragePool_info"] = prometheus.NewDesc("hpe_StoragePool_info", "Storage Pool Metadata", []string{"tag", "element_name", "serial"}, nil)
 	}
+}
 
+func (c *HP3PARCollector) Describe(ch chan<- *prometheus.Desc) {
+	for _, d := range c.descCache {
+		ch <- d
+	}
 	ch <- upDesc
 }
 
-func (c *HP3PARCollector) Collect(ch chan<- prometheus.Metric) {
+// acquireScrape decides how one Collect call is served, under a single lock:
+//   - replay: cached metrics from a recent scrape (rate-limit path)
+//   - leader=false with a flight: follower waiting on an in-flight collection
+//   - leader=true: this call starts a fresh collection
+func (c *HP3PARCollector) acquireScrape() (f *scrapeFlight, replay []prometheus.Metric, leader bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Validate the connection first and emit hpe_up exactly once. Emitting it
-	// both before and after a failed validation (as the previous code did)
-	// produces two samples with identical name+labels, which makes Prometheus
-	// reject the whole scrape with an HTTP 500 — exactly when connectivity
-	// alerts matter most.
-	up := 1.0
-	if err := c.validateConn(); err != nil {
-		log.Printf("SMI-S connection lost: %v", err)
-		up = 0.0
+	if f = c.flight; f != nil {
+		return f, nil, false
 	}
-	ch <- prometheus.MustNewConstMetric(upDesc, prometheus.GaugeValue, up, *hpIP)
+	// Frequent sequential scrapes replay the last successful result rather
+	// than issuing another round of CIM enumerations. Normal Prometheus and
+	// Zabbix intervals (30s+) never hit this window.
+	if len(c.cache) > 0 && withinScrapeWindow(c.lastScrape) {
+		return nil, c.cache, false
+	}
+	c.lastScrape = time.Now()
+	f = &scrapeFlight{done: make(chan struct{})}
+	c.flight = f
+	return f, nil, true
+}
 
-	if up == 0.0 {
+func (c *HP3PARCollector) Collect(ch chan<- prometheus.Metric) {
+	f, replay, leader := c.acquireScrape()
+	if replay != nil {
+		for _, m := range replay {
+			ch <- m
+		}
+		return
+	}
+	if !leader {
+		<-f.done
+		for _, m := range f.metrics {
+			ch <- m
+		}
 		return
 	}
 
-	// One deduper per metric prefix, shared across all CIM classes that map
-	// to the same prefix, so tags never collide between e.g. TPD_* and
-	// CIM_* variants of the same component.
-	dedupByPrefix := make(map[string]*tagDeduper)
+	func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("scrape panic recovered: %v", rec)
+				f.metrics = nil
+			}
+			c.mu.Lock()
+			if len(f.metrics) > 0 {
+				c.cache = f.metrics
+			}
+			if c.flight == f {
+				c.flight = nil
+			}
+			close(f.done)
+			c.mu.Unlock()
+		}()
+		f.metrics = c.collectOnce()
+	}()
 
+	for _, m := range f.metrics {
+		ch <- m
+	}
+}
+
+func buildScrapeJobs() []enumJob {
+	jobs := make([]enumJob, 0, len(activeClasses)+1)
 	for _, cd := range activeClasses {
-		// StoragePool is handled by collectPoolMetrics, which also collects
-		// its capacity metrics.
 		if cd.Prefix == "StoragePool" {
-			continue
+			continue // pool metrics are emitted once from storagePoolDefs
 		}
-		props := []string{"HealthState", "OperationalStatus", "DeviceID", "ElementName", "Tag", "SerialNumber", "RemainingCapacity", "Voltage"}
-		insts, err := c.enumerate(cd.Namespace, cd.Class, props)
-		if err != nil || len(insts) == 0 {
-			continue
-		}
-		healthDesc := c.descCache[fmt.Sprintf("hpe_%s_health", cd.Prefix)]
-		operDesc := c.descCache[fmt.Sprintf("hpe_%s_oper", cd.Prefix)]
-		infoDesc := c.descCache[fmt.Sprintf("hpe_%s_info", cd.Prefix)]
-		// Two-pass tag generation: compute candidate tags, then resolve
-		// duplicates per prefix (across classes) so that every instance
-		// has a unique stable identifier.
-		candidates := make([]string, len(insts))
-		for i := range insts {
-			candidates[i] = generateCandidateTag(&insts[i])
-		}
-		deduper := dedupByPrefix[cd.Prefix]
-		if deduper == nil {
-			deduper = newTagDeduper()
-			dedupByPrefix[cd.Prefix] = deduper
-		}
-		tags := deduper.apply(candidates)
-		for i, tag := range tags {
-			inst := &insts[i]
-			if v := getProperty(inst, "HealthState"); v != "" {
-				if f, ok := parseFloat(v); ok {
-					ch <- prometheus.MustNewConstMetric(healthDesc, prometheus.GaugeValue, f, tag)
-				}
-			}
-			if opArr := getPropertyArray(inst, "OperationalStatus"); len(opArr) > 0 {
-				if f, ok := pickOperationalStatus(opArr); ok {
-					ch <- prometheus.MustNewConstMetric(operDesc, prometheus.GaugeValue, f, tag)
-				}
-			}
-			if cd.Prefix == "Battery" {
-				if v := getProperty(inst, "RemainingCapacity"); v != "" {
-					if f, ok := parseFloat(v); ok {
-						ch <- prometheus.MustNewConstMetric(c.descCache["hpe_Battery_capacity"], prometheus.GaugeValue, f, tag)
-					}
-				}
-				if v := getProperty(inst, "Voltage"); v != "" {
-					if f, ok := parseFloat(v); ok {
-						ch <- prometheus.MustNewConstMetric(c.descCache["hpe_Battery_voltage"], prometheus.GaugeValue, f, tag)
-					}
-				}
-			}
-			if infoDesc != nil {
-				elem := sanitizeLabelValue(getProperty(inst, "ElementName"))
-				ser := sanitizeLabelValue(getProperty(inst, "SerialNumber"))
-				ch <- prometheus.MustNewConstMetric(infoDesc, prometheus.GaugeValue, 1, tag, elem, ser)
-			}
-		}
+		jobs = append(jobs, enumJob{seq: len(jobs), cd: cd})
 	}
-	c.collectPoolMetrics(ch)
+	jobs = append(jobs, enumJob{seq: len(jobs), isPool: true})
+	return jobs
 }
 
-func (c *HP3PARCollector) collectPoolMetrics(ch chan<- prometheus.Metric) {
-	infoDesc := c.descCache["hpe_StoragePool_info"]
-	for _, cd := range storagePoolDefs {
-		props := []string{"ElementName", "HealthState", "OperationalStatus", "TotalManagedSpace", "RemainingManagedSpace", "SubscribedCapacity", "DeviceID", "SerialNumber"}
-		insts, err := c.enumerate(cd.Namespace, cd.Class, props)
-		if err != nil || len(insts) == 0 {
-			continue
-		}
-		// Two-pass tag generation: candidates → dedup
-		candidates := make([]string, len(insts))
-		for j := range insts {
-			candidates[j] = generateCandidateTag(&insts[j])
-		}
-		tags := deduplicateTags(candidates)
-		for i, tag := range tags {
-			inst := &insts[i]
-			if v := getProperty(inst, "HealthState"); v != "" {
-				if f, ok := parseFloat(v); ok {
-					ch <- prometheus.MustNewConstMetric(c.descCache["hpe_StoragePool_health"], prometheus.GaugeValue, f, tag)
-				}
-			}
-			if opArr := getPropertyArray(inst, "OperationalStatus"); len(opArr) > 0 {
-				if f, ok := pickOperationalStatus(opArr); ok {
-					ch <- prometheus.MustNewConstMetric(c.descCache["hpe_StoragePool_oper"], prometheus.GaugeValue, f, tag)
-				}
-			}
-			totalStr := getProperty(inst, "TotalManagedSpace")
-			freeStr := getProperty(inst, "RemainingManagedSpace")
-			subStr := getProperty(inst, "SubscribedCapacity")
-			total, hasTotal := parseFloat(totalStr)
-			free, hasFree := parseFloat(freeStr)
-			sub, hasSub := parseFloat(subStr)
-			if hasTotal {
-				ch <- prometheus.MustNewConstMetric(c.descCache["hpe_StoragePool_total_capacity_bytes"], prometheus.GaugeValue, total, tag)
-			}
-			if hasFree {
-				ch <- prometheus.MustNewConstMetric(c.descCache["hpe_StoragePool_free_capacity_bytes"], prometheus.GaugeValue, free, tag)
-			}
-			if hasSub {
-				ch <- prometheus.MustNewConstMetric(c.descCache["hpe_StoragePool_subscribed_capacity_bytes"], prometheus.GaugeValue, sub, tag)
-			}
-			if hasTotal && total > 0 {
-				if hasFree {
-					pct := (total - free) / total * 100
-					if pct < 0 {
-						pct = 0
-					}
-					if pct > 100 {
-						pct = 100
-					}
-					ch <- prometheus.MustNewConstMetric(c.descCache["hpe_StoragePool_usage_percent"], prometheus.GaugeValue, pct, tag)
-				}
-				if hasSub {
-					ratio := sub / total
-					ch <- prometheus.MustNewConstMetric(c.descCache["hpe_StoragePool_overprv_ratio"], prometheus.GaugeValue, ratio, tag)
-				}
-			}
-			if infoDesc != nil {
-				elem := sanitizeLabelValue(getProperty(inst, "ElementName"))
-				ser := sanitizeLabelValue(getProperty(inst, "SerialNumber"))
-				ch <- prometheus.MustNewConstMetric(infoDesc, prometheus.GaugeValue, 1, tag, elem, ser)
-			}
-		}
-		break
+func (c *HP3PARCollector) collectOnce() []prometheus.Metric {
+	ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
+	defer cancel()
+
+	jobs := buildScrapeJobs()
+	jobCh := make(chan enumJob)
+	results := make(chan enumResult, len(jobs))
+
+	n := scrapeWorkers
+	if len(jobs) < n {
+		n = len(jobs)
 	}
+	if n < 1 {
+		n = 1
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		w := c.workers[i]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobCh {
+				insts, err := w.enumerate(ctx, job)
+				select {
+				case results <- enumResult{seq: job.seq, cd: job.cd, insts: insts, err: err, isPool: job.isPool}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	go func() {
+		defer close(jobCh)
+		for _, job := range jobs {
+			select {
+			case jobCh <- job:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	return c.assemble(waitResults(ctx, results, len(jobs)))
 }
 
-func (c *HP3PARCollector) enumerate(namespace, className string, props []string) ([]gowbem.ValueNamedInstance, error) {
-	// Switch namespace temporarily. Safe because Collect holds c.mu, which
-	// serializes all access to the shared connection.
-	origNS := c.conn.GetNamespace()
-	c.conn.SetNamespace(namespace)
-	defer c.conn.SetNamespace(origNS)
+func waitResults(ctx context.Context, results <-chan enumResult, n int) []enumResult {
+	collected := make([]enumResult, n)
+	got := 0
+	for got < n {
+		select {
+		case r, ok := <-results:
+			if !ok {
+				return collected
+			}
+			collected[r.seq] = r
+			got++
+		case <-ctx.Done():
+			log.Printf("scrape timed out after %s; emitting partial metrics", scrapeTimeout)
+			return collected
+		}
+	}
+	return collected
+}
 
-	insts, err := c.conn.EnumerateInstances(&gowbem.ClassName{Name: className}, true, false, props)
-	if err != nil {
+func (w *wbemWorker) enumerate(ctx context.Context, job enumJob) ([]gowbem.ValueNamedInstance, error) {
+	if job.isPool {
+		var lastErr error
+		for _, cd := range storagePoolDefs {
+			insts, err := w.enumOne(ctx, cd, poolProps)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if len(insts) > 0 {
+				return insts, nil // first class with instances wins, as before
+			}
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, nil
+	}
+	return w.enumOne(ctx, job.cd, hardwareProps)
+}
+
+func (w *wbemWorker) enumOne(ctx context.Context, cd classDef, props []string) ([]gowbem.ValueNamedInstance, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return insts, nil
+	w.conn.SetContext(ctx)
+	defer w.conn.ClearContext()
+	w.conn.SetNamespace(cd.Namespace)
+	return w.conn.EnumerateInstances(&gowbem.ClassName{Name: cd.Class}, true, false, props)
 }
 
-// validateConn checks the WBEM connection using the probe class selected at
-// startup. Using a class known to have instances (rather than a hardcoded
-// CIM_ComputerSystem that may be absent) avoids false negatives that would
-// trigger a full reconnect — and a 50s blocking enumeration — on every scrape.
-func (c *HP3PARCollector) validateConn() error {
-	origNS := c.conn.GetNamespace()
-	if probeClass != nil {
-		c.conn.SetNamespace(probeClass.Namespace)
-		defer c.conn.SetNamespace(origNS)
-		_, err := c.conn.EnumerateInstanceNames(&gowbem.ClassName{Name: probeClass.Class})
-		if err != nil {
-			log.Printf("SMI-S connection lost, reconnecting...")
-			return c.reconnect()
+// assemble rebuilds metrics in the original class order. Tag dedup stays a
+// single serial pass so cross-class suffixing remains identical to before.
+func (c *HP3PARCollector) assemble(results []enumResult) []prometheus.Metric {
+	anySuccess := false
+	for _, r := range results {
+		if r.err == nil {
+			anySuccess = true
+			break
 		}
-		return nil
 	}
-	// Fallback: no probe class discovered (should not happen in practice).
-	c.conn.SetNamespace(origNS)
-	_, err := c.conn.EnumerateInstanceNames(&gowbem.ClassName{Name: "CIM_ObjectManager"})
-	if err != nil {
-		log.Printf("SMI-S connection lost, reconnecting...")
-		return c.reconnect()
+	up := 0.0
+	if anySuccess {
+		up = 1.0
 	}
-	return nil
+	metrics := []prometheus.Metric{
+		prometheus.MustNewConstMetric(upDesc, prometheus.GaugeValue, up, *hpIP),
+	}
+	if !anySuccess {
+		return metrics
+	}
+
+	dedupByPrefix := make(map[string]*tagDeduper)
+	for _, r := range results {
+		if r.err != nil || len(r.insts) == 0 {
+			continue
+		}
+		if r.isPool {
+			metrics = append(metrics, c.poolMetrics(r.insts)...)
+		} else {
+			metrics = append(metrics, c.hardwareMetrics(r.cd, r.insts, dedupByPrefix)...)
+		}
+	}
+	return metrics
 }
 
-func (c *HP3PARCollector) reconnect() error {
-	conn, err := newConn(*hpIP, *hpPort, *hpUser, *hpPassword, *hpNS)
-	if err != nil {
-		return err
+func (c *HP3PARCollector) hardwareMetrics(cd classDef, insts []gowbem.ValueNamedInstance, dedupByPrefix map[string]*tagDeduper) []prometheus.Metric {
+	healthDesc := c.descCache[fmt.Sprintf("hpe_%s_health", cd.Prefix)]
+	operDesc := c.descCache[fmt.Sprintf("hpe_%s_oper", cd.Prefix)]
+	infoDesc := c.descCache[fmt.Sprintf("hpe_%s_info", cd.Prefix)]
+
+	candidates := make([]string, len(insts))
+	for i := range insts {
+		candidates[i] = generateCandidateTag(&insts[i])
 	}
-	c.conn = conn
-	return nil
+	deduper := dedupByPrefix[cd.Prefix]
+	if deduper == nil {
+		deduper = newTagDeduper()
+		dedupByPrefix[cd.Prefix] = deduper
+	}
+	tags := deduper.apply(candidates)
+
+	var metrics []prometheus.Metric
+	for i, tag := range tags {
+		inst := &insts[i]
+		if v := getProperty(inst, "HealthState"); v != "" {
+			if f, ok := parseFloat(v); ok && healthDesc != nil {
+				metrics = append(metrics, prometheus.MustNewConstMetric(healthDesc, prometheus.GaugeValue, f, tag))
+			}
+		}
+		if opArr := getPropertyArray(inst, "OperationalStatus"); len(opArr) > 0 {
+			if f, ok := pickOperationalStatus(opArr); ok && operDesc != nil {
+				metrics = append(metrics, prometheus.MustNewConstMetric(operDesc, prometheus.GaugeValue, f, tag))
+			}
+		}
+		if cd.Prefix == "Battery" {
+			if v := getProperty(inst, "RemainingCapacity"); v != "" {
+				if f, ok := parseFloat(v); ok {
+					if d := c.descCache["hpe_Battery_capacity"]; d != nil {
+						metrics = append(metrics, prometheus.MustNewConstMetric(d, prometheus.GaugeValue, f, tag))
+					}
+				}
+			}
+			if v := getProperty(inst, "Voltage"); v != "" {
+				if f, ok := parseFloat(v); ok {
+					if d := c.descCache["hpe_Battery_voltage"]; d != nil {
+						metrics = append(metrics, prometheus.MustNewConstMetric(d, prometheus.GaugeValue, f, tag))
+					}
+				}
+			}
+		}
+		if infoDesc != nil {
+			elem := sanitizeLabelValue(getProperty(inst, "ElementName"))
+			ser := sanitizeLabelValue(getProperty(inst, "SerialNumber"))
+			metrics = append(metrics, prometheus.MustNewConstMetric(infoDesc, prometheus.GaugeValue, 1, tag, elem, ser))
+		}
+	}
+	return metrics
+}
+
+func (c *HP3PARCollector) poolMetrics(insts []gowbem.ValueNamedInstance) []prometheus.Metric {
+	candidates := make([]string, len(insts))
+	for i := range insts {
+		candidates[i] = generateCandidateTag(&insts[i])
+	}
+	tags := deduplicateTags(candidates)
+
+	var metrics []prometheus.Metric
+	for i, tag := range tags {
+		inst := &insts[i]
+		if v := getProperty(inst, "HealthState"); v != "" {
+			if f, ok := parseFloat(v); ok {
+				if d := c.descCache["hpe_StoragePool_health"]; d != nil {
+					metrics = append(metrics, prometheus.MustNewConstMetric(d, prometheus.GaugeValue, f, tag))
+				}
+			}
+		}
+		if opArr := getPropertyArray(inst, "OperationalStatus"); len(opArr) > 0 {
+			if f, ok := pickOperationalStatus(opArr); ok {
+				if d := c.descCache["hpe_StoragePool_oper"]; d != nil {
+					metrics = append(metrics, prometheus.MustNewConstMetric(d, prometheus.GaugeValue, f, tag))
+				}
+			}
+		}
+		total, hasTotal := parseFloat(getProperty(inst, "TotalManagedSpace"))
+		free, hasFree := parseFloat(getProperty(inst, "RemainingManagedSpace"))
+		sub, hasSub := parseFloat(getProperty(inst, "SubscribedCapacity"))
+		if hasTotal {
+			if d := c.descCache["hpe_StoragePool_total_capacity_bytes"]; d != nil {
+				metrics = append(metrics, prometheus.MustNewConstMetric(d, prometheus.GaugeValue, total, tag))
+			}
+		}
+		if hasFree {
+			if d := c.descCache["hpe_StoragePool_free_capacity_bytes"]; d != nil {
+				metrics = append(metrics, prometheus.MustNewConstMetric(d, prometheus.GaugeValue, free, tag))
+			}
+		}
+		if hasSub {
+			if d := c.descCache["hpe_StoragePool_subscribed_capacity_bytes"]; d != nil {
+				metrics = append(metrics, prometheus.MustNewConstMetric(d, prometheus.GaugeValue, sub, tag))
+			}
+		}
+		if hasTotal && total > 0 {
+			if hasFree {
+				pct := (total - free) / total * 100
+				if pct < 0 {
+					pct = 0
+				}
+				if pct > 100 {
+					pct = 100
+				}
+				if d := c.descCache["hpe_StoragePool_usage_percent"]; d != nil {
+					metrics = append(metrics, prometheus.MustNewConstMetric(d, prometheus.GaugeValue, pct, tag))
+				}
+			}
+			if hasSub {
+				if d := c.descCache["hpe_StoragePool_overprv_ratio"]; d != nil {
+					metrics = append(metrics, prometheus.MustNewConstMetric(d, prometheus.GaugeValue, sub/total, tag))
+				}
+			}
+		}
+		if d := c.descCache["hpe_StoragePool_info"]; d != nil {
+			elem := sanitizeLabelValue(getProperty(inst, "ElementName"))
+			ser := sanitizeLabelValue(getProperty(inst, "SerialNumber"))
+			metrics = append(metrics, prometheus.MustNewConstMetric(d, prometheus.GaugeValue, 1, tag, elem, ser))
+		}
+	}
+	return metrics
 }
 
 func newConn(ip string, port int, user, password, namespace string) (*gowbem.WBEMConnection, error) {
@@ -740,6 +924,23 @@ func loadConfigFromYAML(path string) {
 	}
 }
 
+// withinScrapeWindow reports whether a scrape started recently enough that
+// another real collection should be suppressed in favor of cached metrics.
+func withinScrapeWindow(last time.Time) bool {
+	return !last.IsZero() && time.Since(last) < minScrapeInterval
+}
+
+func newMetricsServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: httpReadHeaderTimeout,
+		ReadTimeout:       httpReadTimeout,
+		WriteTimeout:      httpWriteTimeout, // > scrapeTimeout, so slow scrapes are not truncated
+		IdleTimeout:       httpIdleTimeout,
+	}
+}
+
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 	flag.Parse()
@@ -760,7 +961,7 @@ func main() {
 	initExporter(conn)
 
 	registry := prometheus.NewRegistry()
-	collector := &HP3PARCollector{conn: conn}
+	collector := newHP3PARCollector()
 	registry.MustRegister(collector)
 
 	mux := http.NewServeMux()
@@ -773,10 +974,7 @@ func main() {
 		_, _ = w.Write([]byte("ok\n"))
 	})
 
-	srv := &http.Server{
-		Addr:    fmt.Sprintf(":%d", *listenPort),
-		Handler: mux,
-	}
+	srv := newMetricsServer(fmt.Sprintf(":%d", *listenPort), mux)
 
 	go func() {
 		log.Printf("listening on :%d", *listenPort)

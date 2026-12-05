@@ -18,11 +18,8 @@
 package gowbem
 
 import (
-	"bytes"
 	"encoding/xml"
 	"fmt"
-	"io/ioutil"
-	"net/http"
 	"strconv"
 	"strings"
 )
@@ -121,7 +118,7 @@ func (iMethCall *IMethodCall) appendParamVal(paramName string, param interface{}
 }
 
 func (conn *WBEMConnection) doPostIMethodCall(method string, content []byte) ([]byte, error) {
-	req, err := http.NewRequest("POST", fmt.Sprintf("%s://%s:%d/%s", conn.scheme, conn.host, conn.port, DefaultRequestURI), bytes.NewReader(content))
+	req, err := conn.newRequest("POST", fmt.Sprintf("%s://%s:%d/%s", conn.scheme, conn.host, conn.port, DefaultRequestURI), content)
 	if nil != err {
 		return nil, err
 	}
@@ -142,7 +139,7 @@ func (conn *WBEMConnection) doPostIMethodCall(method string, content []byte) ([]
 		err = fmt.Errorf("HTTP_ERR - %d - %s", res.StatusCode, res.Status)
 		return nil, err
 	}
-	return ioutil.ReadAll(res.Body)
+	return readResponse(res.Body)
 }
 
 func (conn *WBEMConnection) iMethodCall(call *IMethodCall) (*IMethodResponse, error) {

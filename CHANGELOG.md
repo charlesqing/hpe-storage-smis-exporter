@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.1] - 2026-12-05
+
+### Changed
+
+- HTTP 服务增加四个超时：`ReadHeaderTimeout` 5s、`ReadTimeout` 10s、`WriteTimeout` 60s（大于 30s 采集超时）、`IdleTimeout` 60s，防止慢连接长期占用服务 goroutine。
+- `/metrics` 增加抓取限流：5 秒内的重复抓取回放上次采集结果（不触发新的 CIM 枚举），正常 30s+ 抓取间隔不受影响；监听地址仍为 `:9101`，不引入认证。
+- 采集链路重构：4 个 worker 各自持有独立 WBEM 连接并行枚举，去掉每轮抓取的额外探活请求；枚举结果仍按原类顺序汇总，tag 去重语义不变。
+- 单次抓取增加 30 秒整体超时；并发抓取合并为一次 in-flight 采集（single-flight），避免请求堆积与阵列负载放大；超时时输出已采集到的部分指标。
+- CIM 响应体读取增加 64 MiB 上限，WBEM 请求绑定 context，抓取取消时立即中止 HTTP。
+- Descriptor 在构造时一次性生成，避免并发抓取读写共享 map；缺失 descriptor 时不再 panic。
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

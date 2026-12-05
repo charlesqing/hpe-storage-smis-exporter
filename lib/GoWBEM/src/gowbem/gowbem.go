@@ -18,6 +18,7 @@
 package gowbem
 
 import (
+	"context"
 	"crypto/tls"
 	"net/http"
 	"net/url"
@@ -43,7 +44,14 @@ type WBEMConnection struct {
 	password  string
 	namespace string
 	httpc     *http.Client
+	ctx       context.Context // optional per-request context; set by owner before a call
 }
+
+// SetContext binds subsequent CIM requests on this connection to ctx, so a
+// cancelled scrape aborts in-flight HTTP immediately. ClearContext removes it.
+// Callers must serialize access to a connection (one owner at a time).
+func (conn *WBEMConnection) SetContext(ctx context.Context) { conn.ctx = ctx }
+func (conn *WBEMConnection) ClearContext()                  { conn.ctx = nil }
 
 func defaultPortMap(scheme string) int {
 	switch scheme {
